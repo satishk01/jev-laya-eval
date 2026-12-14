@@ -1,0 +1,127 @@
+=============================================================================
+Jev / Laya Agent Eval - Windows Runbook Scripts
+=============================================================================
+Companion to the blog post. Copy-paste blocks for a Windows laptop
+(cmd.exe / PowerShell / Git Bash). Same steps verified on the machine this
+document was produced on: Windows 11, AMD Ryzen 5 (6C/12T), CPU-only.
+
+-----------------------------------------------------------------------------
+BLOCK 1 - One-time environment setup (cmd.exe or Git Bash)
+-----------------------------------------------------------------------------
+REM from the repo root
+python -m venv .venv
+.venv\Scripts\python -m pip install --upgrade pip
+.venv\Scripts\python -m pip install -r requirements.txt
+
+REM Windows fix: deepeval's result cache needs real shared locks, otherwise
+REM every metric evaluation crashes with
+REM   AttributeError: 'NoneType' object has no attribute 'test_cases_lookup_map'
+REM (portalocker is installed but cannot take shared locks without pywin32).
+.venv\Scripts\python -m pip install "portalocker[win32]"
+
+REM sanity check
+.venv\Scripts\python -c "import deepeval, laya, torch; print('ok')"
+copy .env.example .env
+
+-----------------------------------------------------------------------------
+BLOCK 2 - Start the local judge (window 1, leave running)
+-----------------------------------------------------------------------------
+REM lazy load (documented default):
+.venv\Scripts\python run_judge.py
+
+REM OR preload all checkpoints at startup (used for this run):
+set LAYA_PRELOAD=1 && .venv\Scripts\python run_judge.py
+
+-----------------------------------------------------------------------------
+BLOCK 3 - Health check (window 2)
+-----------------------------------------------------------------------------
+curl.exe http://127.0.0.1:8000/health
+REM expect: "status":"ok" and "loaded":[...,"typed-decisions",...]
+REM first cold start after install can take 1-2 min (checkpoint download)
+
+-----------------------------------------------------------------------------
+BLOCK 4 - Try the agent interactively (optional, no judge needed)
+-----------------------------------------------------------------------------
+echo What is RAG? | .venv\Scripts\python agent.py
+REM /exit to quit when run interactively
+
+-----------------------------------------------------------------------------
+BLOCK 5 - The test suite (window 2, in order)
+-----------------------------------------------------------------------------
+REM 5.1 smoke test - proves the judge pipeline end to end (~5s)
+.venv\Scripts\deepeval.exe test run test_first_eval.py
+
+REM 5.2 offline subset - structured + fuzzy only, no judge (~10s)
+.venv\Scripts\deepeval.exe test run test_agent.py -k "not judge"
+
+REM 5.3 the layered suite: structured -> fuzzy -> judge (~3-5 min on laptop CPU)
+.venv\Scripts\deepeval.exe test run test_agent.py
+
+REM 5.4 behavioural extension: trajectory, keywords, refusal, grounding,
+REM multi-turn, stability, tool selection (~3-5 min)
+.venv\Scripts\deepeval.exe test run test_agent_extended.py
+
+REM 5.5 legacy flat suite - EXPECTED FAILURES under local Laya:
+REM uses the Noul question form (broken on typed-decisions, laya#156) and
+REM coverage Scores the checkpoint can't grade. Passes on hosted jev-1.13.
+.venv\Scripts\deepeval.exe test run test_goldens_from_scratch.py
+
+REM 5.6 GEval comparison - skips cleanly unless an LLM judge is configured
+.venv\Scripts\deepeval.exe test run test_first_eval_geval.py
+
+-----------------------------------------------------------------------------
+BLOCK 6 - Useful subsets (-k filters forwarded to pytest)
+-----------------------------------------------------------------------------
+.venv\Scripts\deepeval.exe test run test_agent.py -k "structured"        REM 32 evals, tool-call layer
+.venv\Scripts\deepeval.exe test run test_agent.py -k "fuzzy"             REM 16 evals, key-phrase layer
+.venv\Scripts\deepeval.exe test run test_agent.py -k "judge"             REM 24 evals, judge layer only
+.venv\Scripts\deepeval.exe test run test_agent.py -k "q3"                REM everything for query 3
+.venv\Scripts\deepeval.exe test run test_agent.py -k "fail"              REM all planted-failure tests
+.venv\Scripts\deepeval.exe test run test_agent.py -k "fail_contradiction" REM planted contradictions
+.venv\Scripts\deepeval.exe test run test_agent.py -k "q3-fuzzy-pass"     REM one exact case
+
+-----------------------------------------------------------------------------
+BLOCK 7 - Configuration matrix (edit .env, no code changes)
+-----------------------------------------------------------------------------
+REM Local Laya judge + deterministic agent (default, zero API keys):
+TYPESAFE_BASE_URL=http://localhost:8000
+TYPESAFE_API_KEY=local-laya
+TYPESAFE_MODEL_NAME=typed-decisions
+AGENT_BACKEND=extractive
+
+REM Hosted Jev judge (same tests, stronger judge heads):
+TYPESAFE_BASE_URL=<your gateway>
+TYPESAFE_API_KEY=<your key>
+TYPESAFE_MODEL_NAME=jev-1.13
+
+REM Real LLM agent (any OpenAI-compatible endpoint; Ollama defaults):
+AGENT_BACKEND=llm
+INFERENCE_API_STYLE=chat
+INFERENCE_BASE_URL=http://localhost:11434/v1
+INFERENCE_API_KEY=ollama
+INFERENCE_MODEL_NAME=llama3.2
+
+REM Optional second tool (enables the tool-selection tests):
+AGENT_TOOLS=search_knowledge,list_sections
+
+-----------------------------------------------------------------------------
+BLOCK 8 - Results
+-----------------------------------------------------------------------------
+dir deepeval_results\
+REM every run writes test_run_<timestamp>.json with per-metric scores,
+REM probabilities and reasons - dig there first when something fails.
+
+-----------------------------------------------------------------------------
+Troubleshooting quick reference
+-----------------------------------------------------------------------------
+- AttributeError 'NoneType' ... test_cases_lookup_map
+      -> pip install "portalocker[win32]"   (Block 1)
+- httpcore2.ReadTimeout on first judge call
+      -> checkpoint still loading; poll /health for "loaded"
+- Mojibake in the results table on Windows console
+      -> run "chcp 65001" first; conftest.py already sets Python to UTF-8
+- Judge down: tests fail with connection errors, not eval failures
+      -> restart run_judge.py; or -k "not judge" for the offline subset
+- test_goldens_from_scratch.py fails
+      -> expected under local Laya (Noul head / coverage Score); use hosted jev-1.13
+=============================================================================
