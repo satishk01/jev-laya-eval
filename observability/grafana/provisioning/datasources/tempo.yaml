@@ -1,0 +1,10 @@
+# Grafana datasource provisioning: Tempo, ready to query on first login.
+apiVersion: 1
+
+datasources:
+  - name: Tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200      # change to http://localhost:3200 for a native (non-docker) Tempo
+    isDefault: true
+    editable: true

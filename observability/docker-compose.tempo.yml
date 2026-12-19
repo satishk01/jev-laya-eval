@@ -1,0 +1,42 @@
+# Grafana + Tempo trace stack (Docker; intended for Linux/Ubuntu runs).
+#
+#   docker compose -f observability/docker-compose.tempo.yml up -d
+#   docker compose -f observability/docker-compose.tempo.yml down
+#
+# Then run the suite with EVAL_OTEL_BACKENDS=tempo (or add it to the list).
+#
+#   Grafana UI  -> http://localhost:3000      (anonymous admin; Explore -> Tempo)
+#   OTLP/HTTP   -> http://localhost:4320/v1/traces   (host port 4320 so SigNoz/Jaeger can keep 4318)
+#   OTLP/gRPC   -> http://localhost:4317
+
+services:
+  tempo:
+    image: grafana/tempo:3.1.2
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ./tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/tempo-data
+    ports:
+      - "3200:3200"   # Tempo query API (Grafana datasource)
+      - "4320:4318"   # OTLP/HTTP
+      - "4317:4317"   # OTLP/gRPC
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - tempo
+    restart: unless-stopped
+
+volumes:
+  tempo-data:
+  grafana-data:

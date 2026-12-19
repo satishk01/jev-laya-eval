@@ -1,0 +1,36 @@
+# Grafana Tempo: single-process trace backend. OTLP in, local disk out.
+#
+#   docker:  docker compose -f observability/docker-compose.tempo.yml up -d
+#   native:  tempo.exe -config.file=tempo.yaml
+#            (tempo_<ver>_windows_amd64.tar.gz / _linux_ / _darwin_ releases)
+#
+# Storage paths are relative to the working directory, so the same config
+# works in the container (mounted volume) and when run natively. Traces are
+# kept for 30 days; browse them in Grafana's Tempo datasource.
+
+server:
+  http_listen_port: 3200    # query API / Grafana datasource endpoint
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+compactor:
+  compaction:
+    block_retention: 720h   # 30 days of trace history
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: ./tempo-data/wal
+    local:
+      path: ./tempo-data/blocks
+
+usage_report:
+  reporting_enabled: false
