@@ -21,7 +21,6 @@ from typing import Callable
 
 import pytest
 
-from deepeval import assert_test
 from deepeval.dataset import EvaluationDataset, Golden
 from deepeval.metrics import JevEval, ToolCorrectnessMetric
 from deepeval.metrics.jev_eval import Choice, Score
@@ -33,6 +32,7 @@ import agent
 from deepeval_fuzzy_util import FuzzyMatchMetric
 from deepeval_jev_util import JevQuestionMetric, SharedJevDecision
 from deepeval_tool_util import ExpectedVerdictMetric, attach_tool_metrics, record_tools_called
+from otel_eval import observed_assert_test as assert_test
 
 # Toggle each layer of evals.
 RUN_STRUCTURED_EVALS = True  # validation of the agent's tool calls, via @observe spans

@@ -1,4 +1,4 @@
-from deepeval import assert_test
+from otel_eval import observed_assert_test as assert_test
 from deepeval.metrics import JevEval
 from deepeval.metrics.jev_eval import Choice, Score
 from deepeval.test_case import LLMTestCase, SingleTurnParams

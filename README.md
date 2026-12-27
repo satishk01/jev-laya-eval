@@ -60,6 +60,25 @@ Fully offline subset, no judge needed:
 deepeval test run test_agent.py -k "not judge"   # 48 evals in seconds
 ```
 
+## Optional: OTEL trace export (`observability/`)
+
+Set `EVAL_OTEL=1` and every `deepeval test run` is exported as an OpenTelemetry
+trace to the backend(s) in `EVAL_OTEL_BACKENDS` — a browsable, persistent
+record of how the eval ran and why each case passed or failed (run span →
+case spans → ReAct steps → tool/LLM calls → metric verdicts). Off by default;
+everything works unchanged without it.
+
+```shell
+# Windows or any OS, no docker needed:
+pip install arize-phoenix && phoenix serve          # UI on :6006
+EVAL_OTEL=1 deepeval test run test_agent.py          # EVAL_OTEL_BACKENDS=phoenix is the default
+```
+
+Backends are swappable OTLP endpoints — `phoenix`, `jaeger`, `mlflow` (no
+docker), `tempo` (Tempo+Grafana compose), `signoz` (SigNoz compose, Linux),
+or `custom` — combinable and overridable via `EVAL_OTEL_<NAME>_ENDPOINT`.
+Setup, ports, and per-OS instructions: [observability/README.md](observability/README.md).
+
 ## Optional: a second tool (`list_sections`)
 
 By default the agent exposes only `search_knowledge`. Setting

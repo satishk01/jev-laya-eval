@@ -38,7 +38,6 @@ from typing import Optional
 import pytest
 from rapidfuzz import fuzz
 
-from deepeval import assert_test
 from deepeval.dataset import EvaluationDataset, Golden
 from deepeval.metrics import BaseMetric, JevEval, ToolCorrectnessMetric
 from deepeval.metrics.jev_eval import Choice
@@ -47,6 +46,7 @@ from deepeval.test_case import LLMTestCase, SingleTurnParams, ToolCall
 import agent
 from deepeval_fuzzy_util import words
 from deepeval_tool_util import ExpectedVerdictMetric, tool_spans
+from otel_eval import observed_assert_test as assert_test
 
 from deepeval.tracing.context import current_trace_context
 from deepeval.tracing.trace_context import trace as deepeval_trace

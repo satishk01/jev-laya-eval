@@ -125,3 +125,148 @@ Troubleshooting quick reference
 - test_goldens_from_scratch.py fails
       -> expected under local Laya (Noul head / coverage Score); use hosted jev-1.13
 =============================================================================
+
+#############################################################################
+PART B - OPENTELEMETRY OBSERVABILITY (the "Visual OTEL" layer, blog section 17)
+#############################################################################
+Every eval run can be exported as a nested trace to a backend with a web UI.
+One `deepeval test run` = one trace:
+
+    eval.run                 <- the run: run_id, git sha, pass/fail counts
+     +-- eval.case           <- one per test: layer, scenario, expected verdict,
+     |       events:             actual_output, pass/fail; red on failure
+     |       eval.metric x N     name, score, threshold, verdict, reason
+     +-- agent.answer        <- query, backend, model
+          +-- react.step     <- step no., thought, chosen action
+               +-- llm.call / tool.*   <- model call / tool name + arguments
+
+All off by default: with EVAL_OTEL unset nothing is exported and the suite is
+identical to Part A. Export failures never fail a test - a dead backend just
+logs a warning.
+
+-----------------------------------------------------------------------------
+BLOCK 9 - Install + start Phoenix (default backend, NO Docker, all OSes)
+-----------------------------------------------------------------------------
+REM one-time install into the repo venv (needs Python >= 3.11 - you have 3.13)
+.venv\Scripts\python -m pip install arize-phoenix
+
+REM start the server - window 3, leave running
+.venv\Scripts\phoenix.exe serve
+REM   UI:        http://localhost:6006
+REM   OTLP HTTP: http://localhost:6006/v1/traces   (the suite posts spans here)
+REM   data:      %USERPROFILE%\.phoenix\phoenix.db  (SQLite - history survives
+REM                  restarts; delete that file to wipe all recorded runs)
+
+REM optional: change where Phoenix stores its database
+set PHOENIX_WORKING_DIR=D:\phoenix-data
+
+-----------------------------------------------------------------------------
+BLOCK 10 - Turn tracing on and run the suite (window 2)
+-----------------------------------------------------------------------------
+REM --- cmd.exe ---
+set EVAL_OTEL=1
+set EVAL_OTEL_BACKENDS=phoenix
+.venv\Scripts\deepeval.exe test run test_agent.py
+
+REM --- PowerShell equivalent ---
+$env:EVAL_OTEL="1"; $env:EVAL_OTEL_BACKENDS="phoenix"
+.\.venv\Scripts\deepeval.exe test run test_agent.py
+
+REM --- Git Bash / Linux / macOS ---
+export EVAL_OTEL=1 EVAL_OTEL_BACKENDS=phoenix
+.venv/Scripts/deepeval test run test_agent.py        # .venv/bin/deepeval on POSIX
+
+REM that's it - same commands as Part A, now every span exports.
+REM good first run (fast, no judge needed):
+set EVAL_OTEL=1 && .venv\Scripts\deepeval.exe test run test_agent.py -k "not judge"
+
+REM other knobs (all optional):
+set EVAL_OTEL_SERVICE_NAME=jev-laya-eval     REM project/service name in the UI
+set EVAL_OTEL_PHOENIX_ENDPOINT=http://localhost:6006/v1/traces
+REM point at a REMOTE Phoenix instead of localhost:
+set EVAL_OTEL_PHOENIX_ENDPOINT=http://<phoenix-host>:6006/v1/traces
+
+-----------------------------------------------------------------------------
+BLOCK 11 - What to click in Phoenix (http://localhost:6006)
+-----------------------------------------------------------------------------
+REM  1. Projects page -> open project "default" (or your SERVICE_NAME).
+REM  2. Traces tab    -> each row is one eval run; columns: name eval.run,
+REM                     status, start time, latency. This IS the run history.
+REM  3. Click a run    -> waterfall: eval.run root, one eval.case per test,
+REM                     agent.answer -> react.step -> tool.search_knowledge
+REM                     nested inside. Depth = nesting, bar width = duration.
+REM  4. Click an eval.case -> right panel, Attributes tab:
+REM                     eval.test, eval.layer, eval.scenario,
+REM                     eval.expected_verdict, eval.actual_output, eval.passed
+REM  5. Same panel, Events tab -> expand an "eval.metric" event:
+REM                     metric name, measured score, threshold, verdict, reason
+REM  6. Red rows are failures -> eval.error holds the error/assertion text.
+REM  7. Expand a case -> agent.answer (query/backend/model), react.step
+REM                     (thought + action), tool.* (tool name + arguments).
+
+-----------------------------------------------------------------------------
+BLOCK 12 - Verify traces landed (no UI needed)
+-----------------------------------------------------------------------------
+REM Phoenix GraphQL: list projects
+curl.exe -s http://localhost:6006/graphql -H "content-type: application/json" ^
+  -d "{\"query\":\"{ projects { edges { node { name } } } }\"}"
+
+REM one-liner: trace count + the 5 most recent runs (root spans = runs)
+.venv\Scripts\python -c "import urllib.request,json; q={'query':'{ projects { edges { node { name traceCount spans(first: 5, filterCondition: \"parent_id == None\") { edges { node { name startTime latencyMs } } } } } } }'}; print(json.dumps(json.load(urllib.request.urlopen(urllib.request.Request('http://localhost:6006/graphql',data=json.dumps(q).encode(),headers={'content-type':'application/json'}))),indent=1))"
+REM expect: traceCount>0 and rows named eval.run with startTime + latencyMs
+
+-----------------------------------------------------------------------------
+BLOCK 13 - Other backends (same suite, just env vars)
+-----------------------------------------------------------------------------
+REM ---------- Jaeger (single binary, no Docker, all OSes) ----------
+REM download jaeger-<ver>-windows-amd64.zip from github.com/jaegertracing/jaeger/releases
+jaeger.exe                                   REM UI :16686, OTLP :4318
+set EVAL_OTEL=1 && set EVAL_OTEL_BACKENDS=jaeger
+.venv\Scripts\deepeval.exe test run test_agent.py
+
+REM ---------- MLflow (pip, no Docker, all OSes) ----------
+.venv\Scripts\python -m pip install mlflow
+.venv\Scripts\mlflow.exe server              REM UI :5000, OTLP :5000/v1/traces
+set EVAL_OTEL=1 && set EVAL_OTEL_BACKENDS=mlflow
+.venv\Scripts\deepeval.exe test run test_agent.py
+
+REM ---------- fan-out: two backends at once ----------
+set EVAL_OTEL=1 && set EVAL_OTEL_BACKENDS=phoenix,jaeger
+
+REM ---------- SigNoz + Grafana/Tempo (DOCKER - Linux/Ubuntu hosts only) ----------
+REM not run on this Windows laptop by design; on a Linux box with Docker:
+#   EVAL_OTEL_BACKENDS=signoz observability/up.sh     REM SigNoz UI :3301
+#   EVAL_OTEL_BACKENDS=tempo  observability/up.sh     REM Grafana UI :3000
+#   EVAL_OTEL=1 EVAL_OTEL_BACKENDS=tempo deepeval test run test_agent.py
+REM tempo listens on OTLP :4320 (not 4318) so it can coexist with SigNoz/Jaeger.
+REM every EVAL_OTEL_<BACKEND>_ENDPOINT var overrides where that backend's
+REM spans go - point them at remote hosts freely.
+
+-----------------------------------------------------------------------------
+BLOCK 14 - Regenerate the demo assets (video + guide + captures)
+-----------------------------------------------------------------------------
+REM needs: ffmpeg on PATH, pillow, playwright, edge-tts, python-docx
+.venv\Scripts\python -m pip install pillow playwright edge-tts python-docx
+
+REM Phoenix must be up (Block 9) with at least one traced run (Block 10).
+.venv\Scripts\python demo\capture_phoenix.py   REM Phoenix UI -> demo\shots\*.png
+.venv\Scripts\python demo\textshot.py          REM text cards -> demo\scenes\*.png
+.venv\Scripts\python demo\make_video.py        REM images+audio -> demo\agent-eval-otel-demo.mp4
+.venv\Scripts\python demo\build_user_guide.py  REM -> user-guide.docx
+.venv\Scripts\python build_blog.py             REM -> the v3 blog docx
+
+-----------------------------------------------------------------------------
+OTEL troubleshooting quick reference
+-----------------------------------------------------------------------------
+- No traces in the UI
+      -> EVAL_OTEL unset? backend running? spans flush at run end (batch ~5s)
+- Phoenix shows an old/empty project
+      -> EVAL_OTEL_SERVICE_NAME picks the project - check the project picker
+- "export failed" warnings in the console
+      -> non-fatal by design; start the backend and rerun - the suite completed
+- Tempo/Signoz unreachable on Windows
+      -> they need Docker; use phoenix / jaeger / mlflow on Windows, or point
+         EVAL_OTEL_*_ENDPOINT at a Linux host running the compose stacks
+- Want tracing off again
+      -> set EVAL_OTEL=   (empty) or just don't set it - zero overhead
+=============================================================================
