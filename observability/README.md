@@ -44,7 +44,12 @@ EVAL_OTEL_BACKENDS=phoenix     # comma list; more than one fans out
 EVAL_OTEL_PHOENIX_ENDPOINT=... # per-backend endpoint overrides
 EVAL_RUN_ID=my-run-42          # optional label grouping the run's traces
 OTEL_SERVICE_NAME=jev-laya-eval
+EVAL_OTEL_MLFLOW_EXPERIMENT_ID=0  # mlflow only: which experiment gets the traces
 ```
+
+MLflow's `/v1/traces` endpoint rejects exports without an
+`x-mlflow-experiment-id` header — the suite sends it automatically when the
+`mlflow` backend is selected (default experiment `0`).
 
 ## Quickstart
 

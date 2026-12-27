@@ -1,0 +1,229 @@
+=============================================================================
+Jev / Laya Agent Eval - Part 2: Visual Observability Runbook
+=============================================================================
+Companion to "Jev-Laya Agent Eval - Part 2 - Visual Observability.docx".
+Every command block below was run live on the machine the document was
+written on (Windows 11, AMD Ryzen 5 6C/12T, Python 3.13.7, CPU-only, no
+Docker, no API keys). Shell is cmd.exe unless noted; PowerShell and bash
+variants are given where they differ.
+
+Backends covered: Phoenix :6006 (pip) - Jaeger :16686 (single binary) -
+MLflow :5000 (pip). Tempo/SigNoz are Docker-only and deliberately not run
+here - their blocks are included for a Linux host.
+
+-----------------------------------------------------------------------------
+BLOCK 1 - One-time environment setup (cmd.exe or Git Bash)
+-----------------------------------------------------------------------------
+REM from the repo root
+python -m venv .venv
+.venv\Scripts\python -m pip install --upgrade pip
+.venv\Scripts\python -m pip install -r requirements.txt
+
+REM Windows fix: deepeval's result cache needs real shared locks.
+.venv\Scripts\python -m pip install "portalocker[win32]"
+
+REM sanity check
+.venv\Scripts\python -c "import deepeval, laya, torch; print('ok')"
+copy .env.example .env
+
+-----------------------------------------------------------------------------
+BLOCK 2 - Install the trace backends (one-time)
+-----------------------------------------------------------------------------
+REM --- Phoenix + MLflow: pure pip ---
+.venv\Scripts\python -m pip install arize-phoenix mlflow
+
+REM CONFLICT FIX (found live, needed on a shared venv):
+REM mlflow's graphene dep pulls graphql-core<3.3, which breaks Phoenix's
+REM strawberry-graphql (ImportError: InitialIncrementalExecutionResult).
+REM 3.3.0 is the point where both work:
+.venv\Scripts\python -m pip install "graphql-core==3.3.0"
+.venv\Scripts\python -c "import strawberry.types.execution, mlflow; print('both OK')"
+
+REM --- Jaeger: one binary, no pip ---
+mkdir observability\bin
+cd observability\bin
+curl.exe -L -o jaeger.zip https://github.com/jaegertracing/jaeger/releases/download/v2.23.0/jaeger-2.23.0-windows-amd64.zip
+tar -xf jaeger.zip
+cd ..\..
+REM gives: observability\bin\jaeger-2.23.0-windows-amd64\jaeger.exe
+
+REM --- Screenshot tooling (for the capture/build blocks) ---
+.venv\Scripts\python -m pip install pillow playwright python-docx
+.venv\Scripts\python -m playwright install chromium
+
+-----------------------------------------------------------------------------
+BLOCK 3 - Start the backends (three terminals, leave running)
+-----------------------------------------------------------------------------
+REM terminal A - Phoenix.
+REM NOTE: Jaeger owns OTLP gRPC :4317, so Phoenix's gRPC must move or
+REM `phoenix serve` exits with "Failed to bind to address 127.0.0.1:4317".
+REM The suite only uses Phoenix's HTTP ingest; gRPC is unused here.
+set PHOENIX_GRPC_PORT=4399 && .venv\Scripts\phoenix.exe serve
+REM   UI   -> http://localhost:6006
+REM   OTLP -> http://localhost:6006/v1/traces   (gRPC now on :4399)
+REM   data -> %USERPROFILE%\.phoenix\phoenix.db  (SQLite, survives restarts)
+
+REM terminal B - Jaeger all-in-one (single binary, ephemeral in-memory store)
+observability\bin\jaeger-2.23.0-windows-amd64\jaeger.exe
+REM   UI + HTTP query API -> http://localhost:16686
+REM   OTLP/HTTP ingest    -> http://127.0.0.1:4318
+
+REM terminal C - MLflow tracking server
+.venv\Scripts\mlflow.exe server --host 127.0.0.1 --port 5000
+REM   UI   -> http://localhost:5000   (Default experiment -> Traces)
+REM   OTLP -> http://localhost:5000/v1/traces
+REM   NOTE: MLflow 422-rejects spans without x-mlflow-experiment-id;
+REM   otel_eval.py sends it automatically (EVAL_OTEL_MLFLOW_EXPERIMENT_ID=0).
+
+REM verify all three are listening:
+curl.exe -s -o NUL -w "phoenix %{http_code}\n" http://localhost:6006
+curl.exe -s -o NUL -w "jaeger  %{http_code}\n" http://localhost:16686
+curl.exe -s -o NUL -w "mlflow  %{http_code}\n" http://localhost:5000/health
+
+-----------------------------------------------------------------------------
+BLOCK 4 - Configure the suite for tracing
+-----------------------------------------------------------------------------
+REM cmd.exe
+set EVAL_OTEL=1
+set EVAL_OTEL_BACKENDS=phoenix,jaeger,mlflow
+set EVAL_RUN_ID=blog-part2-fanout
+
+REM PowerShell equivalents
+$env:EVAL_OTEL="1"; $env:EVAL_OTEL_BACKENDS="phoenix,jaeger,mlflow"
+$env:EVAL_RUN_ID="blog-part2-fanout"
+
+REM bash / Linux / macOS
+export EVAL_OTEL=1 EVAL_OTEL_BACKENDS=phoenix,jaeger,mlflow EVAL_RUN_ID=blog-part2-fanout
+
+REM optional knobs (defaults shown)
+REM   OTEL_SERVICE_NAME=jev-laya-eval          REM Jaeger service / Phoenix project source
+REM   EVAL_OTEL_PHOENIX_ENDPOINT=http://localhost:6006
+REM   EVAL_OTEL_JAEGER_ENDPOINT=http://localhost:4318
+REM   EVAL_OTEL_MLFLOW_ENDPOINT=http://localhost:5000
+REM   EVAL_OTEL_MLFLOW_EXPERIMENT_ID=0          REM which MLflow experiment gets the traces
+REM   OTEL_EXPORTER_OTLP_ENDPOINT=...           REM used when a backend is "custom"
+
+-----------------------------------------------------------------------------
+BLOCK 5 - The clean run: offline subset fanned out to all three UIs (~25s)
+-----------------------------------------------------------------------------
+set EVAL_RUN_ID=blog-part2-fanout
+.venv\Scripts\deepeval.exe test run test_agent.py -k "not judge"
+REM expect at startup:
+REM   [otel_eval] exporting traces to phoenix: http://localhost:6006/v1/traces
+REM   [otel_eval] exporting traces to jaeger:  http://localhost:4318/v1/traces
+REM   [otel_eval] exporting traces to mlflow:  http://localhost:5000/v1/traces
+REM result on this machine: 56 pytest items (48 eval cases + 8 group
+REM invariants), all passed in ~22-28s -> one 109-span eval.run trace
+REM in each backend.
+
+-----------------------------------------------------------------------------
+BLOCK 6 - The failure run: judge layer with the judge stopped (~80s)
+-----------------------------------------------------------------------------
+REM do NOT start run_judge.py for this block - the judge calls fail fast
+REM (connection refused) and every eval.case span goes red.
+set EVAL_RUN_ID=blog-part2-judgedown
+.venv\Scripts\deepeval.exe test run test_agent.py -k "judge-pass"
+REM result: 8 tests, 8 failures (TypeSafeAPIConnectionError), run span
+REM ERROR / "pytest exit 1" in all three UIs.
+
+-----------------------------------------------------------------------------
+BLOCK 7 - Optional: the full suite with the judge up (~3-5 min)
+-----------------------------------------------------------------------------
+REM terminal D - the local Laya judge
+.venv\Scripts\python run_judge.py
+curl.exe http://127.0.0.1:8000/health
+REM expect: "status":"ok" and "typed-decisions" under loaded
+
+set EVAL_RUN_ID=full-suite
+.venv\Scripts\deepeval.exe test run test_agent.py
+
+-----------------------------------------------------------------------------
+BLOCK 8 - Verify traces landed without opening a browser
+-----------------------------------------------------------------------------
+REM Jaeger (v2 API is under /api/v3 - the old /api/* paths 404):
+curl.exe -s http://localhost:16686/api/v3/services
+REM expect: {"services":["jaeger","jev-laya-eval"]}
+
+REM Phoenix GraphQL - projects + trace count:
+curl.exe -s http://localhost:6006/graphql -H "content-type: application/json" ^
+  -d "{\"query\":\"{ projects { edges { node { name traceCount } } } }\"}"
+
+REM MLflow - count traces in the Default experiment:
+.venv\Scripts\python -c "from mlflow import MlflowClient; c=MlflowClient('http://localhost:5000'); print(len(c.search_traces(locations=['0'])), 'traces')"
+
+-----------------------------------------------------------------------------
+BLOCK 9 - What to click in each UI
+-----------------------------------------------------------------------------
+REM Phoenix  http://localhost:6006
+REM   Projects -> default -> Traces tab: one row per eval.run.
+REM   Click a run -> waterfall; click a span -> Attributes / Events tabs;
+REM   eval.metric events carry name, score, threshold, success, reason, model.
+REM   Red rows are failures; eval.error holds the cause.
+
+REM Jaeger   http://localhost:16686
+REM   Search -> Service: jev-laya-eval -> Find Traces
+REM   (drive the form; deep-link search URLs need a lookback window).
+REM   Click a trace -> waterfall; click a span row -> bottom panel:
+REM   Attributes, Resource, Events (eval.metric events render here).
+REM   Extras not shown in the doc: Compare tab, System Architecture graph.
+
+REM MLflow   http://localhost:5000
+REM   Experiments -> Default -> Observability -> Traces.
+REM   Click a trace row -> left pane span tree, right pane Attributes /
+REM   Events. Extras not shown: Issues, Dashboard, Sessions, Judges, Assess.
+
+-----------------------------------------------------------------------------
+BLOCK 10 - Regenerate every image in the document
+-----------------------------------------------------------------------------
+REM needs the backends up (Block 3) and at least the Block 5/6 runs done.
+REM TRACE_CLEAN / TRACE_FAILED ids in demo\capture_backends.py are this
+REM session's; get fresh ones from the Phoenix traces table or its GraphQL.
+
+.venv\Scripts\python demo\capture_phoenix.py    REM Phoenix set   -> demo\shots\phoenix_*.png
+.venv\Scripts\python demo\capture_backends.py   REM Jaeger/MLflow -> demo\shots\jaeger_*.png, mlflow_*.png
+.venv\Scripts\python demo\textshot.py           REM part-1 scenes -> demo\scenes\s01..s11.png
+.venv\Scripts\python demo\scenes_part2.py       REM part-2 scenes -> demo\scenes\s06..s09.png
+
+REM ad-hoc window capture (any visible window, works occluded):
+powershell -File shot.ps1 -title "Phoenix" -out shot.png
+
+-----------------------------------------------------------------------------
+BLOCK 11 - Rebuild the document itself
+-----------------------------------------------------------------------------
+.venv\Scripts\python build_blog_part2.py
+REM -> "Jev-Laya Agent Eval - Part 2 - Visual Observability.docx"
+REM    (copy it over the v3 filename if that is the publishing target)
+
+-----------------------------------------------------------------------------
+BLOCK 12 - Docker backends on a Linux/Ubuntu host (not run on Windows)
+-----------------------------------------------------------------------------
+#   EVAL_OTEL_BACKENDS=tempo  observability/up.sh    # Grafana :3000 -> Explore -> Tempo
+#   EVAL_OTEL_BACKENDS=signoz observability/up.sh    # SigNoz :3301, OTLP :4318
+#   EVAL_OTEL=1 EVAL_OTEL_BACKENDS=phoenix,tempo deepeval test run test_agent.py
+REM tempo listens on :4320 so it can coexist with Jaeger/SigNoz on :4318.
+REM or keep stacks remote and just repoint the endpoint:
+REM   set EVAL_OTEL_SIGNOZ_ENDPOINT=http://<linux-host>:4318
+
+-----------------------------------------------------------------------------
+Troubleshooting - the four real findings (blog section 11)
+-----------------------------------------------------------------------------
+- MLflow empty / 422s in its server log
+      -> x-mlflow-experiment-id header missing; fixed in otel_eval.py.
+         Set EVAL_OTEL_MLFLOW_EXPERIMENT_ID=<id> for a non-default experiment.
+- phoenix serve exits at startup
+      -> OTLP gRPC :4317 already bound (Jaeger). set PHOENIX_GRPC_PORT=4399.
+- strawberry ImportError under phoenix
+      -> mlflow install downgraded graphql-core; pin graphql-core==3.3.0
+         or run mlflow from its own venv - it is only an OTLP target.
+- Jaeger search URL / API 404s
+      -> v2 API moved to /api/v3/*; drive the Search form (deep links need
+         a lookback window). Storage is in-memory: restart = empty UI.
+- No spans anywhere
+      -> EVAL_OTEL unset? the [otel_eval] exporting-to lines at startup name
+         every live target; spans flush at run end (batch ~5s).
+- signoz/tempo won't start on Windows
+      -> they need Docker; use phoenix/jaeger/mlflow locally or point
+         EVAL_OTEL_*_ENDPOINT at a Linux host.
+- Want tracing off
+      -> set EVAL_OTEL=   (empty) or just don't set it - zero overhead.
+=============================================================================
